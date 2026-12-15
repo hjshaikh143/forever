@@ -6,21 +6,28 @@ pipeline {
         IMAGE_NAME = 'forever-website'
         CONTAINER_NAME = 'forever-website'
         HOST_PORT = '80'
-        NODE1_IP = '172.31.4.123'
-        NODE2_IP = '172.31.15.218'
     }
 
     stages {
 
-        stage('Build on Node 1') {
+        stage('Checkout and Build on Node 1') {
             agent {
                 label 'node1'
             }
 
             steps {
+                echo 'Checking out website source code'
+
                 checkout scm
 
                 sh '''
+                    echo "=== Node 1 Information ==="
+                    hostname
+                    whoami
+                    docker --version
+
+                    echo "=== Creating Dockerfile ==="
+
                     cat > Dockerfile <<'EOF'
 FROM nginx:alpine
 COPY . /usr/share/nginx/html/
@@ -28,8 +35,36 @@ EXPOSE 80
 CMD ["nginx", "-g", "daemon off;"]
 EOF
 
-                    docker build -t ${IMAGE_NAME}:${BUILD_NUMBER} .
-                    docker save -o forever-website.tar ${IMAGE_NAME}:${BUILD_NUMBER}
+                    echo "=== Building Docker Image ==="
+
+                    docker build \
+                        -t ${IMAGE_NAME}:${BUILD_NUMBER} \
+                        .
+
+                    docker tag \
+                        ${IMAGE_NAME}:${BUILD_NUMBER} \
+                        ${IMAGE_NAME}:latest
+
+                    echo "=== Saving Docker Image ==="
+
+                    docker save \
+                        -o forever-website.tar \
+                        ${IMAGE_NAME}:${BUILD_NUMBER}
+                '''
+
+                stash name: 'website-image',
+                      includes: 'forever-website.tar'
+            }
+        }
+
+        stage('Deploy on Node 1') {
+            agent {
+                label 'node1'
+            }
+
+            steps {
+                sh '''
+                    echo "=== Deploying on Node 1 ==="
 
                     docker rm -f ${CONTAINER_NAME} 2>/dev/null || true
 
@@ -39,30 +74,20 @@ EOF
                         -p ${HOST_PORT}:80 \
                         ${IMAGE_NAME}:${BUILD_NUMBER}
 
+                    echo "=== Verifying Node 1 ==="
+
                     for i in $(seq 1 10); do
                         if curl -fsSI http://localhost:${HOST_PORT}/; then
-                            echo "Node 1 deployment successful"
+                            echo "Node 1 deployment successful!"
                             exit 0
                         fi
+
                         sleep 2
                     done
 
+                    echo "Node 1 deployment failed!"
                     exit 1
                 '''
-
-                stash name: 'website-image',
-                      includes: 'forever-website.tar'
-            }
-        }
-
-        stage('Transfer Image to Jenkins') {
-            agent {
-                label 'node1'
-            }
-
-            steps {
-                unstash 'website-image'
-                sh 'ls -lh forever-website.tar'
             }
         }
 
@@ -75,7 +100,26 @@ EOF
                 unstash 'website-image'
 
                 sh '''
+                    echo "=== Node 2 Information ==="
+                    hostname
+                    whoami
+                    docker --version
+
+                    echo "=== Loading Docker Image ==="
+
                     docker load -i forever-website.tar
+                '''
+            }
+        }
+
+        stage('Deploy on Node 2') {
+            agent {
+                label 'node2'
+            }
+
+            steps {
+                sh '''
+                    echo "=== Deploying on Node 2 ==="
 
                     docker rm -f ${CONTAINER_NAME} 2>/dev/null || true
 
@@ -85,14 +129,18 @@ EOF
                         -p ${HOST_PORT}:80 \
                         ${IMAGE_NAME}:${BUILD_NUMBER}
 
+                    echo "=== Verifying Node 2 ==="
+
                     for i in $(seq 1 10); do
                         if curl -fsSI http://localhost:${HOST_PORT}/; then
-                            echo "Node 2 deployment successful"
+                            echo "Node 2 deployment successful!"
                             exit 0
                         fi
+
                         sleep 2
                     done
 
+                    echo "Node 2 deployment failed!"
                     exit 1
                 '''
             }
@@ -101,15 +149,15 @@ EOF
 
     post {
         success {
-            echo 'Website successfully deployed on Node 1 and Node 2.'
+            echo 'SUCCESS: Website deployed on Node 1 and Node 2!'
         }
 
         failure {
-            echo 'Deployment failed. Check the Console Output.'
+            echo 'FAILURE: Deployment failed. Check Console Output.'
         }
 
         always {
-            echo 'Deployment pipeline finished.'
+            echo 'Deployment pipeline execution completed.'
         }
     }
 }
